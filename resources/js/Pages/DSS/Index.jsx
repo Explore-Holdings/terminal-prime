@@ -17,79 +17,7 @@ import {
 } from '@heroicons/react/24/outline';
 import DataTable from 'react-data-table-component';
 
-const getVehicleSlotNumber = (v) => {
-    if (!v) return null;
-    const reg = v.driver?.registration_number ?? v.registration_number ?? '';
-    const match = reg.match(/\d+/);
-    return match ? parseInt(match[0], 10) : null;
-};
-
-const getNextInLineVehicle = (vehiclesList, ongoingTripsList, lastReorderedAt = null) => {
-    const activeSessions = (vehiclesList ?? []).map(v => v.driver?.session_id).filter(s => s !== null && s !== undefined && s > 0);
-    const baseSessionId = activeSessions.length > 0 ? Math.min(...activeSessions) : 1;
-
-    // Only consider vehicles in the current queue (never consider the waiting queue)
-    const available = (vehiclesList ?? []).filter((v) => {
-        const isOnDuty = v.driver?.duty_status === 'on_duty';
-        const hasOngoingTrip = v.driver?.trips && v.driver.trips.length > 0;
-        const isCurrentSession = (v.driver?.session_id ?? 0) <= baseSessionId;
-        return isOnDuty && !hasOngoingTrip && isCurrentSession;
-    });
-
-    if (available.length === 0) return null;
-
-    const sorted = [...available].sort((a, b) => {
-        const sessionA = a.driver?.session_id ?? 0;
-        const sessionB = b.driver?.session_id ?? 0;
-        if (sessionA !== sessionB) return sessionA - sessionB;
-
-        const slotA = getVehicleSlotNumber(a) ?? 999;
-        const slotB = getVehicleSlotNumber(b) ?? 999;
-        return slotA - slotB;
-    });
-
-    // Build lookup of driver sessions from active vehicles list
-    const vehicleSessionMap = {};
-    (vehiclesList ?? []).forEach(v => {
-        if (v.driver?.id) {
-            vehicleSessionMap[v.driver.id] = v.driver.session_id ?? baseSessionId;
-        }
-    });
-
-    // Only consider the last trip assigned from the CURRENT QUEUE (never a waiting queue trip)
-    // Ignore out-of-turn assignments (trips with selection_reason) so they don't advance the pointer
-    // If reordered, ignore trips assigned before the reorder so the queue restarts from the first in-duty driver
-    const lastCurrentQueueTrip = (ongoingTripsList ?? []).find((t) => {
-        const tripTimeStr = t.trip_assigned_at || t.created_at;
-        if (lastReorderedAt && tripTimeStr) {
-            const tripTime = new Date(tripTimeStr).getTime();
-            const reorderTime = new Date(lastReorderedAt).getTime();
-            if (tripTime < reorderTime) {
-                return false;
-            }
-        }
-        const driverId = t.driver_id ?? t.driver?.id;
-        const sid = vehicleSessionMap[driverId] ?? (t.driver?.session_id ?? 0);
-        return sid > 0 && sid <= baseSessionId && !t.selection_reason;
-    });
-
-    const lastAssignedDriver = lastCurrentQueueTrip?.driver;
-    const lastSlotNumber = getVehicleSlotNumber(lastAssignedDriver) ?? 0;
-
-    if (lastSlotNumber > 0) {
-        // Find next vehicle in the current queue with a higher slot number
-        const nextVehicles = sorted.filter(
-            (v) => (getVehicleSlotNumber(v) ?? 0) > lastSlotNumber
-        );
-        if (nextVehicles.length > 0) {
-            return nextVehicles[0];
-        }
-    }
-
-    return sorted[0];
-};
-
-export default function DSSIndex({ vehicles = [], ongoingTrips = [], metrics = {}, filter = 'today', lastReorderedAt = null }) {
+export default function DSSIndex({ vehicles = [], ongoingTrips = [], metrics = {}, filter = 'today' }) {
     const { auth } = usePage().props;
     const user = auth?.user;
 
@@ -98,20 +26,6 @@ export default function DSSIndex({ vehicles = [], ongoingTrips = [], metrics = {
     const [financeSearch, setFinanceSearch] = React.useState('');
     const [lastUpdated, setLastUpdated] = React.useState(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
     const [dateFilter, setDateFilter] = React.useState(filter);
-
-    const nextInLineVehicle = getNextInLineVehicle(vehicles, ongoingTrips, lastReorderedAt);
-    const nextInLineSlotNumber = getVehicleSlotNumber(nextInLineVehicle);
-
-    // const queueVehicles = vehicles.filter((v) => {
-    //     const isOnDuty = v.driver?.duty_status === 'on_duty';
-    //     const hasOngoingTrip = v.driver?.trips && v.driver.trips.length > 0;
-    //     return isOnDuty && !hasOngoingTrip;
-    // }).sort((a, b) => {
-    //     const sessionA = a.driver?.session_id ?? 0;
-    //     const sessionB = b.driver?.session_id ?? 0;
-    //     if (sessionA !== sessionB) return sessionA - sessionB;
-    //     return (getVehicleSlotNumber(a) ?? 999) - (getVehicleSlotNumber(b) ?? 999);
-    // });
 
     const [isRefreshing, setIsRefreshing] = React.useState(false);
 
@@ -326,13 +240,7 @@ export default function DSSIndex({ vehicles = [], ongoingTrips = [], metrics = {
                     </div>
                         
                     <div className="xl:col-span-4">
-                        <VehicleQueueGrid 
-                            vehicles={vehicles}
-                            ongoingTrips={ongoingTrips}
-                            nextInLineVehicle={nextInLineVehicle}
-                            nextInLineSlotNumber={nextInLineSlotNumber}
-                            getVehicleSlotNumber={getVehicleSlotNumber}
-                        />
+                        <VehicleQueueGrid vehicles={vehicles} />
 
                         <div className="mt-2 border-2 border-red-300 p-2 bg-red-50/30">
                             <h2 className="text-lg font-semibold text-black mb-4 flex items-center">

@@ -260,71 +260,10 @@ const getVehicleSlotNumber = (v) => {
     return match ? parseInt(match[0], 10) : null;
 };
 
-const getNextInLineVehicle = (vehiclesList, ongoingTripsList, lastReorderedAt = null) => {
-    const activeSessions = (vehiclesList ?? []).map(v => v.driver?.session_id).filter(s => s !== null && s !== undefined && s > 0);
-    const baseSessionId = activeSessions.length > 0 ? Math.min(...activeSessions) : 1;
-
-    // Only consider vehicles in the current queue (never consider the waiting queue)
-    const available = (vehiclesList ?? []).filter((v) => {
-        const isOnDuty = v.driver?.duty_status === 'on_duty';
-        const hasOngoingTrip = v.driver?.trips && v.driver.trips.length > 0;
-        const isCurrentSession = (v.driver?.session_id ?? 0) <= baseSessionId;
-        return isOnDuty && !hasOngoingTrip && isCurrentSession;
-    });
-
-    if (available.length === 0) return null;
-
-    // Sort by session_id first, then by slot number
-    const sorted = [...available].sort((a, b) => {
-        const sessionA = a.driver?.session_id ?? 0;
-        const sessionB = b.driver?.session_id ?? 0;
-        if (sessionA !== sessionB) return sessionA - sessionB;
-
-        const slotA = getVehicleSlotNumber(a) ?? 999;
-        const slotB = getVehicleSlotNumber(b) ?? 999;
-        return slotA - slotB;
-    });
-
-    // Build lookup of driver sessions from active vehicles list
-    const vehicleSessionMap = {};
-    (vehiclesList ?? []).forEach(v => {
-        if (v.driver?.id) {
-            vehicleSessionMap[v.driver.id] = v.driver.session_id ?? baseSessionId;
-        }
-    });
-
-    // Only consider the last trip assigned from the CURRENT QUEUE (never a waiting queue trip)
-    // Ignore out-of-turn assignments (trips with selection_reason) so they don't advance the pointer
-    // If reordered, ignore trips assigned before the reorder so the queue restarts from the first in-duty driver
-    const lastCurrentQueueTrip = (ongoingTripsList ?? []).find((t) => {
-        const tripTimeStr = t.trip_assigned_at || t.created_at;
-        if (lastReorderedAt && tripTimeStr) {
-            const tripTime = new Date(tripTimeStr).getTime();
-            const reorderTime = new Date(lastReorderedAt).getTime();
-            if (tripTime < reorderTime) {
-                return false;
-            }
-        }
-        const driverId = t.driver_id ?? t.driver?.id;
-        const sid = vehicleSessionMap[driverId] ?? (t.driver?.session_id ?? 0);
-        return sid > 0 && sid <= baseSessionId && !t.selection_reason;
-    });
-
-    const lastAssignedDriver = lastCurrentQueueTrip?.driver;
-    const lastSlotNumber = getVehicleSlotNumber(lastAssignedDriver) ?? 0;
-
-    if (lastSlotNumber > 0) {
-        // Find next vehicle in the current queue with a higher slot number than the last assigned current-queue slot
-        const nextVehicles = sorted.filter(
-            (v) => (getVehicleSlotNumber(v) ?? 0) > lastSlotNumber
-        );
-        if (nextVehicles.length > 0) {
-            return nextVehicles[0];
-        }
-    }
-
-    return sorted[0];
-};
+const getOnDutyVehiclesByCheckInTime = (vehiclesList) => (vehiclesList ?? [])
+    .filter(v => v.driver?.duty_status === 'on_duty')
+    // Keep the earliest check-in at the front of the queue.
+    .sort((a, b) => new Date(a.driver?.checked_in_at || 0) - new Date(b.driver?.checked_in_at || 0));
 
 const LANGUAGE_COLOR_PALETTES = [
     { bg: 'bg-blue-100', text: 'text-blue-800', border: 'border-blue-300', dot: '#3b82f6', activeBg: 'bg-blue-600 text-white' },
@@ -741,8 +680,7 @@ export default function Index({ pendingAgents = [], ongoingTrips: initialOngoing
         });
     };
 
-    const nextInLineVehicle = getNextInLineVehicle(vehicles, ongoingTrips, lastReorderedAt);
-    const nextInLineSlotNumber = getVehicleSlotNumber(nextInLineVehicle);
+    const onDutyVehiclesByCheckInTime = getOnDutyVehiclesByCheckInTime(vehicles);
 
     const isVehicleOnTrip = (v) => {
         if (!v?.driver) return false;
@@ -899,7 +837,7 @@ export default function Index({ pendingAgents = [], ongoingTrips: initialOngoing
                 <Section 
                     title={
                         <div className="flex flex-wrap items-center gap-2.5 sm:gap-3">
-                            <span>Vehicles Checked In ({vehicles.filter(v => v.driver?.duty_status === 'on_duty').length} On Duty / {vehicles.length} Registered)</span>
+                            <span>Vehicles Checked In</span>
                             <button 
                                 type="button"
                                 onClick={() => fetchVehiclesQueue(false)}
@@ -918,259 +856,70 @@ export default function Index({ pendingAgents = [], ongoingTrips: initialOngoing
                     } 
                     icon={<CarFront className="text-green-700" size={22} />}
                 >
-                    <div className="flex gap-4 items-start">
-                        {/* Left Side: Next In Line Square Card */}
-                        <div className="flex flex-col gap-2 shrink-0">
-                            <div 
-                                className="w-[180px] h-[180px] border border-emerald-200 rounded-xl bg-emerald-50/50 flex flex-col items-center justify-between p-4 shadow-sm relative overflow-hidden cursor-pointer hover:bg-emerald-100/60 transition"
-                                onClick={() => nextInLineVehicle && setSelectedVehicle({ ...nextInLineVehicle, _slotNumber: nextInLineSlotNumber })}
-                                title={nextInLineVehicle ? "Click to view next vehicle details" : ""}
-                            >
-                                {/* Decorative badge */}
-                                <div className="absolute top-0 right-0 bg-emerald-600 text-white text-[9px] font-bold px-2 py-0.5 rounded-bl-lg tracking-wider uppercase">
-                                    Next
+                    <div className="flex flex-wrap gap-4 items-start">
+                        {onDutyVehiclesByCheckInTime.length ? (
+                            <div className="flex-1 min-w-[260px] max-h-[420px] overflow-y-auto rounded-lg border border-gray-200 bg-white p-3">
+                                <div className="flex flex-wrap gap-1.5">
+                                    {onDutyVehiclesByCheckInTime.map((vehicle) => {
+                                        const slotNumber = getVehicleSlotNumber(vehicle);
+                                        return (
+                                            <VehicleSlot
+                                                key={vehicle.id}
+                                                vehicle={vehicle}
+                                                number={slotNumber ?? '-'}
+                                                showOnDutyGreenOnly
+                                                onClick={(selected) => setSelectedVehicle(selected ? { ...selected, _slotNumber: slotNumber } : null)}
+                                            />
+                                        );
+                                    })}
                                 </div>
-                                
-                                <div className="text-center w-full mt-2">
-                                    <span className="text-[11px] uppercase tracking-wider text-emerald-800 font-bold block mb-1">
-                                        Next In Line
-                                    </span>
-                                    <div className="h-[1px] w-8 bg-emerald-200 mx-auto"></div>
-                                </div>
-
-                                {nextInLineVehicle ? (
-                                    <>
-                                        <div className="text-5xl font-black text-emerald-700 my-1.5">
-                                            {nextInLineSlotNumber ?? '-'}
-                                        </div>
-                                        <div className="text-center w-full min-w-0">
-                                            <p className="text-xs font-bold text-gray-800 truncate px-1">
-                                                {nextInLineVehicle.driver?.first_name ?? 'Driver'}
-                                            </p>
-                                            <p className="text-[10px] text-gray-500 font-medium truncate">
-                                                {nextInLineVehicle.registration_number ?? '-'}
-                                            </p>
-                                        </div>
-                                    </>
-                                ) : (
-                                    <div className="flex flex-col items-center justify-center flex-1">
-                                        <span className="text-3xl text-gray-300">--</span>
-                                        <p className="text-[10px] text-gray-400 mt-1 font-medium text-center leading-tight">
-                                            No on-duty vehicle queue
-                                        </p>
-                                    </div>
-                                )}
                             </div>
-
-                            {waitingQueueVehicles.length > 0 && (
-                                <button 
-                                    onClick={() => { setShowReorderModal(true); setReorderInput(''); }}
-                                    disabled={hasCheckedInCurrentQueue}
-                                    className={`w-full py-1.5 text-white text-xs font-bold rounded-lg shadow-sm transition ${hasCheckedInCurrentQueue ? 'bg-indigo-300 cursor-not-allowed' : 'bg-indigo-600 hover:bg-indigo-700'}`}
-                                    title={hasCheckedInCurrentQueue ? "Cannot reorder while there are checked-in drivers in the current queue" : "Reorder waiting queue drivers to current queue"}
-                                >
-                                    Reorder Queue
-                                </button>
-                            )}
-                        </div>
-
-                        <div className="flex-1">
-                            <div className="max-h-[420px] overflow-y-auto pb-4 pr-2 space-y-4">
-                                {(() => {
-                                    const vehicleMap = {};
-
-                                    vehicles.forEach((v) => {
-                                        const reg = v.driver?.registration_number ?? v.registration_number ?? '';
-                                        const match = reg.match(/\d+/);
-                                        const num = match ? parseInt(match[0], 10) : NaN;
-                                        if (!isNaN(num) && num >= 1 && num <= 95) {
-                                            vehicleMap[num] = v;
-                                        }
-                                    });
-
-                                    return (
-                                        <>
-                                            {/* Current Queue */}
-                                            <div>
-                                                <div className="flex items-center gap-2 mb-2">
-                                                    <span className="bg-slate-700 text-white text-[9px] font-bold px-2 py-0.5 rounded-full uppercase tracking-wider shadow-xs">
-                                                        Current Queue
-                                                    </span>
-                                                </div>
-                                                <div className="flex flex-wrap gap-1.5">
-                                                    {Array.from({ length: 95 }, (_, i) => {
-                                                        const slotNum = i + 1;
-                                                        const vehicle = vehicleMap[slotNum] ?? null;
-                                                        if (!vehicle) return null; 
-                                                        const isMoved = vehicle?.driver?.session_id > baseSessionId;
-                                                        
-                                                        return (
-                                                            <VehicleSlot
-                                                                key={`main-slot-${slotNum}`}
-                                                                vehicle={vehicle}
-                                                                number={slotNum}
-                                                                selectedLanguageFilter={null}
-                                                                selectedVehicleTypeFilter={null}
-                                                                allVehicleTypes={[]}
-                                                                isMovedToNextQueue={isMoved}
-                                                                onClick={(v) => !isMoved && setSelectedVehicle(v ? { ...v, _slotNumber: slotNum } : null)}
-                                                            />
-                                                        );
-                                                    })}
-                                                </div>
-                                            </div>
-
-                                            {/* Waiting Queue */}
-                                            {waitingQueueVehicles.length > 0 && (
-                                                <div className="mt-5 border-t border-gray-200 pt-4">
-                                                    <div className="bg-amber-50/50 border border-amber-200 rounded-lg p-2.5">
-                                                        <div className="flex items-center gap-2 mb-2">
-                                                            <span className="bg-amber-500 text-white text-[9px] font-bold px-2 py-0.5 rounded-full uppercase tracking-wider shadow-xs">
-                                                                Waiting Queue
-                                                            </span>
-                                                            <span className="text-[10px] text-amber-700 font-medium">
-                                                                {waitingQueueVehicles.length} driver{waitingQueueVehicles.length !== 1 ? 's' : ''} waiting
-                                                            </span>
-                                                        </div>
-                                                        {(() => {
-                                                            const vanItems = waitingQueueVehicles.filter(item => (item.vehicle?.vehicle_type ?? '').toLowerCase().includes('van'));
-                                                            const carItems = waitingQueueVehicles.filter(item => !(item.vehicle?.vehicle_type ?? '').toLowerCase().includes('van'));
-                                                            const hasBoth = carItems.length > 0 && vanItems.length > 0;
-                                                            return (
-                                                                <div className={`grid gap-2.5 items-start ${hasBoth ? 'grid-cols-1 md:grid-cols-2' : 'grid-cols-1'}`}>
-                                                                    {carItems.length > 0 && (
-                                                                        <div className="bg-white/70 rounded-lg p-2 border border-amber-200/70 shadow-2xs">
-                                                                            <div className="flex items-center gap-1.5 mb-1.5 pb-1 border-b border-amber-100">
-                                                                                <span className="text-[11px]">🚗</span>
-                                                                                <span className="text-[10px] font-bold text-gray-700 uppercase tracking-wider">Car ({carItems.length})</span>
-                                                                            </div>
-                                                                            <div className="flex flex-wrap gap-1.5">
-                                                                                {carItems.map((item) => (
-                                                                                    <VehicleSlot
-                                                                                        key={`waiting-car-${item.vehicle.id ?? item.originalSlot}-${item.sessionId}`}
-                                                                                        vehicle={item.vehicle}
-                                                                                        number={item.originalSlot}
-                                                                                        selectedLanguageFilter={null}
-                                                                                        selectedVehicleTypeFilter={null}
-                                                                                        allVehicleTypes={[]}
-                                                                                        onClick={(v) => setSelectedVehicle(v ? { ...v, _slotNumber: item.originalSlot } : null)}
-                                                                                    />
-                                                                                ))}
-                                                                            </div>
-                                                                        </div>
-                                                                    )}
-                                                                    {vanItems.length > 0 && (
-                                                                        <div className="bg-white/70 rounded-lg p-2 border border-amber-200/70 shadow-2xs">
-                                                                            <div className="flex items-center gap-1.5 mb-1.5 pb-1 border-b border-amber-100">
-                                                                                <span className="text-[11px]">🚐</span>
-                                                                                <span className="text-[10px] font-bold text-gray-700 uppercase tracking-wider">Van ({vanItems.length})</span>
-                                                                            </div>
-                                                                            <div className="flex flex-wrap gap-1.5">
-                                                                                {vanItems.map((item) => (
-                                                                                    <VehicleSlot
-                                                                                        key={`waiting-van-${item.vehicle.id ?? item.originalSlot}-${item.sessionId}`}
-                                                                                        vehicle={item.vehicle}
-                                                                                        number={item.originalSlot}
-                                                                                        selectedLanguageFilter={null}
-                                                                                        selectedVehicleTypeFilter={null}
-                                                                                        allVehicleTypes={[]}
-                                                                                        onClick={(v) => setSelectedVehicle(v ? { ...v, _slotNumber: item.originalSlot } : null)}
-                                                                                    />
-                                                                                ))}
-                                                                            </div>
-                                                                        </div>
-                                                                    )}
-                                                                </div>
-                                                            );
-                                                        })()}
-                                                    </div>
-                                                </div>
-                                            )}
-                                        </>
-                                    );
-                                })()}
-                            </div>
-                        </div>
-
-                        {/* Right Side: Vehicle Details Side Panel */}
-                        <div className="w-[280px] shrink-0 border border-gray-200 rounded-xl bg-gray-50 flex flex-col shadow-sm max-h-[420px] overflow-hidden">
+                        ) : (
+                            <p className="text-sm text-gray-500 py-4">No on-duty drivers are checked in.</p>
+                        )}
+                        <div className="w-full sm:w-[280px] shrink-0 border border-gray-200 rounded-xl bg-gray-50 flex flex-col shadow-sm min-h-[180px] overflow-hidden">
                             {selectedVehicle ? (
-                                <div className="flex flex-col h-full">
-                                    {/* Image Header */}
-                                    <div className="relative h-[200px] w-full bg-gray-200 shrink-0 rounded-t-xl overflow-hidden">
-                                        {/* Slot Number - Top Left */}
-                                        <div className="absolute top-2 left-2 bg-blue-700 text-white text-[11px] font-black px-2.5 py-0.5 rounded-full z-10 shadow-lg border border-blue-500">
-                                            Slot {selectedVehicle._slotNumber}
+                                <div className="relative h-[200px] w-full bg-gray-200 shrink-0 rounded-t-xl overflow-hidden">
+                                    <button
+                                        type="button"
+                                        onClick={() => setSelectedVehicle(null)}
+                                        className="absolute top-2 right-2 z-20 rounded-full bg-black/60 p-1.5 text-white hover:bg-black/80 transition"
+                                        aria-label="Remove driver card"
+                                        title="Remove driver card"
+                                    >
+                                        <X size={14} />
+                                    </button>
+                                    <div className="absolute top-2 left-2 bg-blue-700 text-white text-[11px] font-black px-2.5 py-0.5 rounded-full z-10 shadow-lg border border-blue-500">
+                                        Slot {selectedVehicle._slotNumber ?? getVehicleSlotNumber(selectedVehicle) ?? '-'}
+                                    </div>
+                                    <div className="absolute top-10 right-2 flex flex-wrap gap-1 z-10 justify-end max-w-[150px]">
+                                        {selectedVehicle.driver?.languages?.map((language) => (
+                                            <LanguageBadge key={language.id || language.language_name} language={language.language_name} size="sm" />
+                                        ))}
+                                    </div>
+                                    <ImageBox path={selectedVehicle.pictures?.front_view ?? selectedVehicle.front_view} className="w-full h-full object-cover" />
+                                    <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/40 to-transparent pointer-events-none" />
+                                    <div className="absolute bottom-2 left-2 right-2 flex items-end justify-between gap-2 pointer-events-none">
+                                        <div className="text-white pl-1 drop-shadow-md flex-1 min-w-0">
+                                            <p className="text-[14px] font-bold leading-tight truncate">{selectedVehicle.driver?.first_name ?? 'Driver'} {selectedVehicle.driver?.last_name ?? ''}</p>
+                                            <p className="text-[11px] text-gray-200 font-medium mt-0.5 truncate">{selectedVehicle.driver?.mobile_number ?? '-'}</p>
+                                            <p className="text-[11px] text-yellow-300 font-bold tracking-wide mt-0.5 truncate">{selectedVehicle.registration_number ?? '-'}</p>
                                         </div>
-
-                                        {/* Languages - Top Right */}
-                                        <div className="absolute top-2 right-2 flex flex-wrap gap-1 z-10 justify-end max-w-[150px]">
-                                            {selectedVehicle.driver?.languages?.map((l) => (
-                                                <LanguageBadge key={l.id || l.language_name} language={l.language_name} size="sm" />
-                                            ))}
-                                        </div>
-
-                                        <ImageBox
-                                            path={selectedVehicle.pictures?.front_view ?? selectedVehicle.front_view}
-                                            className="w-full h-full object-cover"
-                                        />
-
-                                        {/* Gradient Overlay */}
-                                        <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/40 to-transparent pointer-events-none"></div>
-
-                                        {/* Content overlaid on image */}
-                                        <div className="absolute bottom-2 left-2 right-2 flex items-end justify-between gap-2 pointer-events-none">
-                                            
-                                            {/* Driver & Reg Details */}
-                                            <div className="text-white pl-1 drop-shadow-md flex-1 min-w-0">
-                                                <p className="text-[14px] font-bold leading-tight truncate">
-                                                    {(selectedVehicle.driver?.first_name ?? '') || 'Driver'}
-                                                </p>
-                                                <p className="text-[11px] text-gray-200 font-medium flex items-center gap-1.5 mt-0.5">
-                                                    <span className="truncate">{selectedVehicle.driver?.mobile_number ?? '-'}</span>
-                                                    {/* <span className="opacity-50">|</span>
-                                                    <span className="text-yellow-300 font-bold tracking-wide">{selectedVehicle.registration_number ?? '-'}</span> */}
-                                                </p>
-                                                <p className="text-[11px] text-gray-200 font-medium flex items-center gap-1.5 mt-0.5">
-                                                    {/* <span className="truncate">{selectedVehicle.driver?.mobile_number ?? '-'}</span>
-                                                    <span className="opacity-50">|</span> */}
-                                                    <span className="text-yellow-300 font-bold tracking-wide">{selectedVehicle.registration_number ?? '-'}</span>
-                                                </p>
-                                            </div>
-
-                                            {/* Vehicle Info Transparent Card */}
-                                            <div className="bg-white/10 backdrop-blur-md border border-white/20 rounded-lg p-1.5 text-white shadow-sm shrink-0 min-w-[110px]">
-                                                <div className="grid grid-cols-2 gap-x-2 gap-y-1 text-[9px]">
-                                                    <div>
-                                                        {/* <span className="opacity-70 text-[8px] uppercase tracking-wider block">Type</span> */}
-                                                        <div className="font-bold truncate" title={selectedVehicle.vehicle_type}>{selectedVehicle.vehicle_type ?? '-'}</div>
-                                                    </div>
-                                                    <div>
-                                                        {/* <span className="opacity-70 text-[8px] uppercase tracking-wider block">Model</span> */}
-                                                        <div className="font-bold truncate" title={`${selectedVehicle.brand ?? '-'} ${selectedVehicle.model ?? ''}`}>
-                                                            {selectedVehicle.brand ?? '-'} {selectedVehicle.model ?? ''}
-                                                        </div>
-                                                    </div>
-                                                    <div className="col-span-2 border-t border-white/20 pt-1 mt-0.5 flex justify-between items-center">
-                                                        <div className="flex items-center gap-1">
-                                                            <span title="Passengers">👥</span>
-                                                            <span className="font-bold">: {selectedVehicle.seating_capacity ?? '-'}</span>
-                                                        </div>
-                                                        <div className="flex items-center gap-1">
-                                                            <span title="Luggage">🧳</span>
-                                                            <span className="font-bold">: {selectedVehicle.luggage_capacity ?? '-'}</span>
-                                                        </div>
-                                                    </div>
+                                        <div className="bg-white/10 backdrop-blur-md border border-white/20 rounded-lg p-1.5 text-white shadow-sm shrink-0 min-w-[110px]">
+                                            <div className="grid grid-cols-2 gap-x-2 gap-y-1 text-[9px]">
+                                                <div className="font-bold truncate" title={selectedVehicle.vehicle_type}>{selectedVehicle.vehicle_type ?? '-'}</div>
+                                                <div className="font-bold truncate" title={`${selectedVehicle.brand ?? '-'} ${selectedVehicle.model ?? ''}`}>{selectedVehicle.brand ?? '-'} {selectedVehicle.model ?? ''}</div>
+                                                <div className="col-span-2 border-t border-white/20 pt-1 mt-0.5 flex justify-between items-center">
+                                                    <span>Passengers: <strong>{selectedVehicle.seating_capacity ?? '-'}</strong></span>
+                                                    <span>Luggage: <strong>{selectedVehicle.luggage_capacity ?? '-'}</strong></span>
                                                 </div>
                                             </div>
                                         </div>
                                     </div>
                                 </div>
                             ) : (
-                                <div className="h-full flex flex-col items-center justify-center p-6 text-center text-gray-400">
-                                    <Car size={32} className="mb-2 opacity-50" />
-                                    <p className="text-xs font-medium">No Vehicle Selected</p>
-                                    <p className="text-[10px] mt-1">Click a slot from the grid on the left to view details</p>
+                                <div className="flex flex-1 items-center justify-center p-6 text-center text-gray-400">
+                                    <p className="text-xs font-medium">Click a number to view driver details</p>
                                 </div>
                             )}
                         </div>
@@ -4228,16 +3977,12 @@ function PaymentTab({
 
 function VehicleTab({ vehicles, ongoingTrips = [], customerId, agent, onClose, rateSetting, paymentForm, locationVehiclePrices = [], vehicleRates = [], eurRates, dbLanguages = [], customerForm, invoicePath = null, lastReorderedAt = null, shortTrips = [], onRefreshVehicles = null }) {
     const { auth } = usePage().props;
-    const nextInLineVehicle = getNextInLineVehicle(vehicles, ongoingTrips, lastReorderedAt);
-    const nextInLineSlotNumber = getVehicleSlotNumber(nextInLineVehicle);
+    const onDutyVehiclesByCheckInTime = getOnDutyVehiclesByCheckInTime(vehicles);
+    const firstOnDutyVehicle = onDutyVehiclesByCheckInTime[0] ?? null;
+    const firstOnDutySlotNumber = getVehicleSlotNumber(firstOnDutyVehicle);
     const [confirmModal, setConfirmModal] = useState(null);
     const [reasonModal, setReasonModal] = useState(null);
-    const [selectedVehicle, setSelectedVehicle] = useState(() => {
-        if (nextInLineVehicle) {
-            return { ...nextInLineVehicle, _slotNumber: nextInLineSlotNumber };
-        }
-        return null;
-    });
+    const [selectedVehicle, setSelectedVehicle] = useState(null);
     const [selectionReason, setSelectionReason] = useState('');
     const isTour = isTourBooking(agent);
     const hasTourDriverRate = Boolean(isTour && agent?.driver_rate != null && Number(agent.driver_rate) > 0);
@@ -4396,34 +4141,13 @@ function VehicleTab({ vehicles, ongoingTrips = [], customerId, agent, onClose, r
 
     const isOutOfTurnVehicle = (v) => {
         if (!v) return false;
-        if (v.driver?.session_id > baseSessionId) return true;
-        if (nextInLineVehicle && v.id !== nextInLineVehicle.id) return true;
-        return false;
+        return firstOnDutyVehicle ? v.id !== firstOnDutyVehicle.id : false;
     };
 
-    const handlePickVehicle = (v, slotNum, isWaiting = false) => {
+    const handlePickVehicle = (v, slotNum) => {
         if (!v) return;
-
-        // If driver is already on a trip or off duty, just select for viewing in the side panel
-        if ((v.driver?.trips && v.driver.trips.length > 0) || v.driver?.duty_status === 'on_trip' || v.driver?.duty_status !== 'on_duty') {
-            setSelectedVehicle({ ...v, _slotNumber: slotNum });
-            return;
-        }
-
-        // If clicking Next In Line (and not in waiting queue)
-        if (nextInLineVehicle && v.id === nextInLineVehicle.id && !(v.driver?.session_id > baseSessionId)) {
-            setSelectedVehicle({ ...v, _slotNumber: slotNum });
-            setSelectionReason('');
-            return;
-        }
-
-        // Out of turn vehicle picked: open reason modal
-        setReasonModal({
-            vehicle: { ...v, _slotNumber: slotNum },
-            slotNumber: slotNum,
-            isWaitingQueue: isWaiting || (v.driver?.session_id > baseSessionId),
-            reason: selectedVehicle?.id === v.id ? selectionReason : '',
-        });
+        setSelectedVehicle({ ...v, _slotNumber: slotNum });
+        setSelectionReason('');
     };
 
     const openConfirm = (vehicle) => {
@@ -4697,202 +4421,34 @@ function VehicleTab({ vehicles, ongoingTrips = [], customerId, agent, onClose, r
                         <span>Live Queue</span>
                     </span>
                 </div>
-                <span className="text-xs sm:text-sm text-gray-500 font-bold">
-                    {vehicles.filter(v => v.driver?.duty_status === 'on_duty').length} On Duty / {vehicles.length} Registered
-                </span>
             </div>
 
             <div className="flex gap-4 items-start">
-                {/* Left Side: Next In Line Square Card */}
-                <div 
-                    className="w-[180px] h-[180px] shrink-0 border border-emerald-200 rounded-xl bg-emerald-50/50 flex flex-col items-center justify-between p-4 shadow-sm relative overflow-hidden cursor-pointer hover:bg-emerald-100/60 transition"
-                    onClick={() => {
-                        if (nextInLineVehicle) {
-                            setSelectedVehicle({ ...nextInLineVehicle, _slotNumber: nextInLineSlotNumber });
-                            setSelectionReason('');
-                        }
-                    }}
-                    title={nextInLineVehicle ? "Click to view next vehicle details" : ""}
-                >
-                    {/* Decorative badge */}
-                    <div className="absolute top-0 right-0 bg-emerald-600 text-white text-[9px] font-bold px-2 py-0.5 rounded-bl-lg tracking-wider uppercase">
-                        Next
-                    </div>
-                    
-                    <div className="text-center w-full mt-2">
-                        <span className="text-[11px] uppercase tracking-wider text-emerald-800 font-bold block mb-1">
-                            Next In Line
-                        </span>
-                        <div className="h-[1px] w-8 bg-emerald-200 mx-auto"></div>
-                    </div>
-
-                    {nextInLineVehicle ? (
-                        <>
-                            <div className="text-5xl font-black text-emerald-700 my-1.5">
-                                {nextInLineSlotNumber ?? '-'}
-                            </div>
-                            <div className="text-center w-full min-w-0">
-                                <p className="text-xs font-bold text-gray-800 truncate px-1">
-                                    {nextInLineVehicle.driver?.first_name ?? 'Driver'}
-                                </p>
-                                <p className="text-[10px] text-gray-500 font-medium truncate">
-                                    {nextInLineVehicle.registration_number ?? '-'}
-                                </p>
-                            </div>
-                        </>
-                    ) : (
-                        <div className="flex flex-col items-center justify-center flex-1">
-                            <span className="text-3xl text-gray-300">--</span>
-                            <p className="text-[10px] text-gray-400 mt-1 font-medium text-center leading-tight">
-                                No on-duty vehicle queue
-                            </p>
-                        </div>
-                    )}
-                </div>
-
-                {/* Middle Side: Vehicle Grid */}
-                <div className="flex-1">
-                    <div className="max-h-[420px] overflow-y-auto pb-4 pr-2 space-y-4">
-                        {(() => {
-                            const vehicleMap = {};
-                            const waitingQueueVehicles = [];
-
-                            vehicles.forEach((v) => {
-                                const reg = v.driver?.registration_number ?? v.registration_number ?? '';
-                                const match = reg.match(/\d+/);
-                                const num = match ? parseInt(match[0], 10) : NaN;
-                                if (!isNaN(num) && num >= 1 && num <= 95) {
-                                    vehicleMap[num] = v;
-                                }
-
-                                const sid = v.driver?.session_id ?? null;
-                                if (sid !== null && sid > baseSessionId) {
-                                    waitingQueueVehicles.push({ vehicle: v, originalSlot: num, sessionId: sid });
-                                }
-                            });
-
-                            waitingQueueVehicles.sort((a, b) => {
-                                const slotA = !isNaN(a.originalSlot) ? a.originalSlot : 999;
-                                const slotB = !isNaN(b.originalSlot) ? b.originalSlot : 999;
-                                if (slotA !== slotB) {
-                                    return slotA - slotB;
-                                }
-                                return (a.sessionId || 0) - (b.sessionId || 0);
-                            });
-
+                {/* Available On-Duty Drivers */}
+                <div className="flex-1 min-w-[260px] max-h-[420px] overflow-y-auto pb-4 pr-2 rounded-lg border border-gray-200 bg-white p-3">
+                    <div className="flex flex-wrap gap-1.5">
+                        {onDutyVehiclesByCheckInTime.length ? onDutyVehiclesByCheckInTime.map((vehicle) => {
+                            const slotNumber = getVehicleSlotNumber(vehicle);
                             return (
-                                <>
-                                    {/* Current Queue */}
-                                    <div>
-                                        <div className="flex items-center gap-2 mb-2">
-                                            <span className="bg-slate-700 text-white text-[9px] font-bold px-2 py-0.5 rounded-full uppercase tracking-wider shadow-xs">
-                                                Current Queue
-                                            </span>
-                                        </div>
-                                        <div className="flex flex-wrap gap-1.5">
-                                            {Array.from({ length: 95 }, (_, i) => {
-                                                const slotNum = i + 1;
-                                                const vehicle = vehicleMap[slotNum] ?? null;
-                                                if (!vehicle) return null; // Skip unregistered slots
-                                                const isMoved = vehicle?.driver?.session_id > baseSessionId;
-                                                
-                                                return (
-                                                    <VehicleSlot
-                                                        key={`main-slot-${slotNum}`}
-                                                        vehicle={vehicle}
-                                                        number={slotNum}
-                                                        selectedLanguageFilter={selectedLanguageFilter}
-                                                        selectedVehicleTypeFilter={selectedVehicleTypeFilter}
-                                                        selectedServiceCategoryFilter={selectedServiceCategoryFilter}
-                                                        allServiceCategories={allServiceCategories}
-                                                        baseSessionId={baseSessionId}
-                                                        allVehicleTypes={allVehicleTypes}
-                                                        isMovedToNextQueue={isMoved}
-                                                        onClick={(v) => !isMoved && handlePickVehicle(v, slotNum, false)}
-                                                    />
-                                                );
-                                            })}
-                                        </div>
-                                    </div>
-
-                                    {/* Waiting Queue */}
-                                    {waitingQueueVehicles.length > 0 && (
-                                        <div className="mt-5 border-t border-gray-200 pt-4">
-                                            <div className="bg-amber-50/50 border border-amber-200 rounded-lg p-2.5">
-                                                <div className="flex items-center gap-2 mb-2">
-                                                    <span className="bg-amber-500 text-white text-[9px] font-bold px-2 py-0.5 rounded-full uppercase tracking-wider shadow-xs">
-                                                        Waiting Queue
-                                                    </span>
-                                                    <span className="text-[10px] text-amber-700 font-medium">
-                                                        {waitingQueueVehicles.length} driver{waitingQueueVehicles.length !== 1 ? 's' : ''} waiting
-                                                    </span>
-                                                </div>
-                                                {(() => {
-                                                    const vanItems = waitingQueueVehicles.filter(item => (item.vehicle?.vehicle_type ?? '').toLowerCase().includes('van'));
-                                                    const carItems = waitingQueueVehicles.filter(item => !(item.vehicle?.vehicle_type ?? '').toLowerCase().includes('van'));
-                                                    const hasBoth = carItems.length > 0 && vanItems.length > 0;
-                                                    return (
-                                                        <div className={`grid gap-2.5 items-start ${hasBoth ? 'grid-cols-1 md:grid-cols-2' : 'grid-cols-1'}`}>
-                                                            {carItems.length > 0 && (
-                                                                <div className="bg-white/70 rounded-lg p-2 border border-amber-200/70 shadow-2xs">
-                                                                    <div className="flex items-center gap-1.5 mb-1.5 pb-1 border-b border-amber-100">
-                                                                        <span className="text-[11px]">🚗</span>
-                                                                        <span className="text-[10px] font-bold text-gray-700 uppercase tracking-wider">Car ({carItems.length})</span>
-                                                                    </div>
-                                                                    <div className="flex flex-wrap gap-1.5">
-                                                                        {carItems.map((item) => (
-                                                                            <VehicleSlot
-                                                                                key={`waiting-car-${item.vehicle.id ?? item.originalSlot}-${item.sessionId}`}
-                                                                                vehicle={item.vehicle}
-                                                                                number={item.originalSlot}
-                                                                                selectedLanguageFilter={selectedLanguageFilter}
-                                                                                selectedVehicleTypeFilter={selectedVehicleTypeFilter}
-                                                                                        selectedServiceCategoryFilter={selectedServiceCategoryFilter}
-                                                                                        allServiceCategories={allServiceCategories}
-                                                                                        baseSessionId={baseSessionId}
-                                                                                allVehicleTypes={allVehicleTypes}
-                                                                                onClick={(v) => handlePickVehicle(v, item.originalSlot, true)}
-                                                                            />
-                                                                        ))}
-                                                                    </div>
-                                                                </div>
-                                                            )}
-                                                            {vanItems.length > 0 && (
-                                                                <div className="bg-white/70 rounded-lg p-2 border border-amber-200/70 shadow-2xs">
-                                                                    <div className="flex items-center gap-1.5 mb-1.5 pb-1 border-b border-amber-100">
-                                                                        <span className="text-[11px]">🚐</span>
-                                                                        <span className="text-[10px] font-bold text-gray-700 uppercase tracking-wider">Van ({vanItems.length})</span>
-                                                                    </div>
-                                                                    <div className="flex flex-wrap gap-1.5">
-                                                                        {vanItems.map((item) => (
-                                                                            <VehicleSlot
-                                                                                key={`waiting-van-${item.vehicle.id ?? item.originalSlot}-${item.sessionId}`}
-                                                                                vehicle={item.vehicle}
-                                                                                number={item.originalSlot}
-                                                                                selectedLanguageFilter={selectedLanguageFilter}
-                                                                                selectedVehicleTypeFilter={selectedVehicleTypeFilter}
-                                                                                        selectedServiceCategoryFilter={selectedServiceCategoryFilter}
-                                                                                        allServiceCategories={allServiceCategories}
-                                                                                        baseSessionId={baseSessionId}
-                                                                                allVehicleTypes={allVehicleTypes}
-                                                                                onClick={(v) => handlePickVehicle(v, item.originalSlot, true)}
-                                                                            />
-                                                                        ))}
-                                                                    </div>
-                                                                </div>
-                                                            )}
-                                                        </div>
-                                                    );
-                                                })()}
-                                            </div>
-                                        </div>
-                                    )}
-                                </>
+                                <VehicleSlot
+                                    key={vehicle.id}
+                                    vehicle={vehicle}
+                                    number={slotNumber ?? '-'}
+                                    selectedLanguageFilter={selectedLanguageFilter}
+                                    selectedVehicleTypeFilter={selectedVehicleTypeFilter}
+                                    selectedServiceCategoryFilter={selectedServiceCategoryFilter}
+                                    allServiceCategories={allServiceCategories}
+                                    baseSessionId={baseSessionId}
+                                    allVehicleTypes={allVehicleTypes}
+                                    showOnDutyGreenOnly
+                                    onClick={(selected) => handlePickVehicle(selected, slotNumber)}
+                                />
                             );
-                        })()}
+                        }) : (
+                            <p className="text-sm text-gray-500 py-4">No on-duty drivers are checked in.</p>
+                        )}
                     </div>
                 </div>
-
                 {/* Right Side: Vehicle Details Side Panel */}
                 <div className="w-[280px] shrink-0 border border-gray-200 rounded-xl bg-gray-50 flex flex-col shadow-sm max-h-[420px] overflow-hidden">
                     {selectedVehicle ? (
@@ -4994,6 +4550,12 @@ function VehicleTab({ vehicles, ongoingTrips = [], customerId, agent, onClose, r
                                     </div>
                                 )}
 
+                                {!isOutOfTurnVehicle(selectedVehicle) && (
+                                    <div className="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[10px] font-bold uppercase tracking-wide text-emerald-800">
+                                        Next In Line
+                                    </div>
+                                )}
+
                                 <div>
                                     <span className="text-[10px] text-gray-500 font-semibold uppercase block mb-1">Languages ({selectedVehicle.driver?.languages?.length || 0})</span>
                                     <div className="bg-white border rounded p-2 min-h-[36px]">
@@ -5011,21 +4573,21 @@ function VehicleTab({ vehicles, ongoingTrips = [], customerId, agent, onClose, r
                             </div>
 
                             {/* Action Footer */}
-                            <div className="p-3 pt-0 bg-white shrink-0 space-y-2">
+                            <div className="p-3 pt-0 bg-white shrink-0 flex gap-2">
                                 {selectedVehicle.driver?.trips && selectedVehicle.driver.trips.length > 0 ? (
                                     <button 
                                         type="button" 
                                         disabled 
-                                        className="w-full py-2 bg-gray-100 text-gray-400 rounded-lg text-[12px] font-bold cursor-not-allowed flex items-center justify-center gap-1.5 border"
+                                        className="flex-1 min-w-0 py-2 bg-gray-100 text-gray-400 rounded-lg text-[12px] font-bold cursor-not-allowed flex items-center justify-center gap-1.5 border"
                                     >
-                                        🚗 Currently on a Tour
+                                        Currently on a Tour
                                     </button>
                                 ) : (
                                     <button 
                                         type="button" 
                                         disabled={selectedVehicle.driver?.duty_status !== 'on_duty'}
                                         onClick={() => openConfirm(selectedVehicle)} 
-                                        className="w-full py-2 bg-blue-700 text-white rounded-lg text-[12px] font-bold hover:bg-blue-800 transition shadow-sm disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-1.5"
+                                        className="flex-1 min-w-0 py-2 bg-blue-700 text-white rounded-lg text-[12px] font-bold hover:bg-blue-800 transition shadow-sm disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-1.5"
                                     >
                                         {selectedVehicle.driver?.duty_status !== 'on_duty' ? (
                                             <>Off Duty</>
@@ -5046,10 +4608,10 @@ function VehicleTab({ vehicles, ongoingTrips = [], customerId, agent, onClose, r
                                         });
                                         setShowOutsourceModal(true);
                                     }}
-                                    className="w-full py-2 bg-amber-600 hover:bg-amber-700 active:scale-95 text-white rounded-lg text-[12px] font-bold transition shadow-sm flex items-center justify-center gap-1.5 cursor-pointer"
+                                    className="flex-1 min-w-0 py-2 bg-amber-600 hover:bg-amber-700 active:scale-95 text-white rounded-lg text-[12px] font-bold transition shadow-sm flex items-center justify-center gap-1.5 cursor-pointer"
                                     title="Assign outsource / third-party vehicle without internal driver"
                                 >
-                                    <span>📦</span>
+                                    {/* <span>📦</span> */}
                                     <span>Outsource Vehicle</span>
                                 </button>
                             </div>
@@ -5075,7 +4637,7 @@ function VehicleTab({ vehicles, ongoingTrips = [], customerId, agent, onClose, r
                                 className="w-full py-2 bg-amber-600 hover:bg-amber-700 active:scale-95 text-white rounded-lg text-[12px] font-bold transition shadow-sm flex items-center justify-center gap-1.5 cursor-pointer"
                                 title="Assign outsource / third-party vehicle without internal driver"
                             >
-                                <span>📦</span>
+                                {/* <span>📦</span> */}
                                 <span>Outsource Vehicle</span>
                             </button>
                         </div>
@@ -5366,7 +4928,7 @@ function VehicleTab({ vehicles, ongoingTrips = [], customerId, agent, onClose, r
                                 <div className="flex justify-between">
                                     <span className="text-gray-500">Next In Line:</span>
                                     <span className="text-gray-600">
-                                        Slot {nextInLineSlotNumber ?? '-'} — {nextInLineVehicle?.driver?.first_name ?? 'None'} {nextInLineVehicle?.driver?.last_name ?? ''}
+                                        Slot {firstOnDutySlotNumber ?? '-'} — {firstOnDutyVehicle?.driver?.first_name ?? 'None'} {firstOnDutyVehicle?.driver?.last_name ?? ''}
                                     </span>
                                 </div>
                                 {reasonModal.isWaitingQueue && (
@@ -5783,7 +5345,7 @@ function TripCard({ trip }) {
     );
 }
 
-function VehicleSlot({ vehicle, number, onClick, selectedLanguageFilter, selectedVehicleTypeFilter, selectedServiceCategoryFilter, allServiceCategories = [], baseSessionId = 1, allVehicleTypes = [], isMovedToNextQueue = false }) {
+function VehicleSlot({ vehicle, number, onClick, selectedLanguageFilter, selectedVehicleTypeFilter, selectedServiceCategoryFilter, allServiceCategories = [], baseSessionId = 1, allVehicleTypes = [], isMovedToNextQueue = false, showOnDutyGreenOnly = false }) {
     // No vehicle registered in this slot — skip rendering
     if (!vehicle) return null;
 
@@ -5853,7 +5415,7 @@ function VehicleSlot({ vehicle, number, onClick, selectedLanguageFilter, selecte
     const sessionId = vehicle.driver?.session_id ?? null;
 
     // Vehicle on a trip
-    if (hasOngoingTrip) {
+    if (hasOngoingTrip && !showOnDutyGreenOnly) {
         return (
             <div
                 className={`w-[38px] h-[38px] rounded-lg flex flex-col items-center justify-start pt-0.5 text-[9px] font-bold border border-blue-300 bg-blue-50 text-blue-500 cursor-pointer select-none leading-tight text-center px-0.5 transition hover:bg-blue-100 shrink-0 relative ${dimClass} ${highlightRing}`}
