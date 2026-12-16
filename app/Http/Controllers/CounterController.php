@@ -600,10 +600,22 @@ class CounterController extends Controller
 
     private function computeQueueVersion(): string
     {
-        $driverMax = Driver::max('updated_at');
-        $tripMax = Trip::max('updated_at');
+        // Timestamp maxima can stay unchanged when multiple queue updates happen
+        // within the same DB timestamp precision. Fingerprint the fields that
+        // determine queue membership and ordering instead.
+        $driverState = Driver::query()
+            ->select(['id', 'driver_status', 'duty_status', 'checked_in_at', 'session_id'])
+            ->orderBy('id')
+            ->get()
+            ->toJson();
+        $tripState = Trip::query()
+            ->where('status', '!=', 'Completed')
+            ->select(['id', 'driver_id', 'status', 'updated_at'])
+            ->orderBy('id')
+            ->get()
+            ->toJson();
         $cacheVer = Cache::get('counter_last_reordered_at', 0);
-        return md5("{$driverMax}_{$tripMax}_{$cacheVer}");
+        return md5("{$driverState}_{$tripState}_{$cacheVer}");
     }
 
     public function getQueueVersion()
