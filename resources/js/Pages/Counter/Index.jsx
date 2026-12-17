@@ -4574,28 +4574,18 @@ function VehicleTab({ vehicles, ongoingTrips = [], customerId, agent, onClose, r
 
                             {/* Action Footer */}
                             <div className="p-3 pt-0 bg-white shrink-0 flex gap-2">
-                                {selectedVehicle.driver?.trips && selectedVehicle.driver.trips.length > 0 ? (
-                                    <button 
-                                        type="button" 
-                                        disabled 
-                                        className="flex-1 min-w-0 py-2 bg-gray-100 text-gray-400 rounded-lg text-[12px] font-bold cursor-not-allowed flex items-center justify-center gap-1.5 border"
-                                    >
-                                        Currently on a Tour
-                                    </button>
-                                ) : (
-                                    <button 
-                                        type="button" 
-                                        disabled={selectedVehicle.driver?.duty_status !== 'on_duty'}
-                                        onClick={() => openConfirm(selectedVehicle)} 
-                                        className="flex-1 min-w-0 py-2 bg-blue-700 text-white rounded-lg text-[12px] font-bold hover:bg-blue-800 transition shadow-sm disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-1.5"
-                                    >
-                                        {selectedVehicle.driver?.duty_status !== 'on_duty' ? (
-                                            <>Off Duty</>
-                                        ) : (
-                                            <>Assign Tour</>
-                                        )}
-                                    </button>
-                                )}
+                                <button 
+                                    type="button" 
+                                    disabled={!['on_duty', 'on_trip'].includes(selectedVehicle.driver?.duty_status)}
+                                    onClick={() => openConfirm(selectedVehicle)} 
+                                    className="flex-1 min-w-0 py-2 bg-blue-700 text-white rounded-lg text-[12px] font-bold hover:bg-blue-800 transition shadow-sm disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-1.5"
+                                >
+                                    {!['on_duty', 'on_trip'].includes(selectedVehicle.driver?.duty_status) ? (
+                                        <>Off Duty</>
+                                    ) : (
+                                        <>Assign Tour</>
+                                    )}
+                                </button>
 
                                 <button
                                     type="button"
